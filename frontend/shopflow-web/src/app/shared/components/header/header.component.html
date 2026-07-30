@@ -1,0 +1,39 @@
+<mat-toolbar color="primary" class="header">
+  <a routerLink="/products" class="header__brand">
+    <mat-icon aria-hidden="true">storefront</mat-icon>
+    <span>ShopFlow</span>
+  </a>
+
+  <span class="header__spacer"></span>
+
+  <nav class="header__nav" aria-label="Primary">
+    <a mat-button routerLink="/products" routerLinkActive="header__link--active">Products</a>
+
+    @if (authService.isAuthenticated()) {
+      <a mat-button routerLink="/orders" routerLinkActive="header__link--active">Orders</a>
+    }
+
+    <a
+      mat-button
+      routerLink="/cart"
+      routerLinkActive="header__link--active"
+      [matBadge]="cartService.itemCount() > 0 ? cartService.itemCount() : null"
+      matBadgeColor="accent"
+      matBadgeSize="small"
+      aria-label="View cart"
+    >
+      <mat-icon aria-hidden="true">shopping_cart</mat-icon>
+      Cart
+    </a>
+
+    @if (authService.isAuthenticated()) {
+      <button mat-button type="button" (click)="logout()">
+        <mat-icon aria-hidden="true">logout</mat-icon>
+        Sign Out
+      </button>
+    } @else {
+      <a mat-button routerLink="/auth/login">Sign In</a>
+      <a mat-stroked-button routerLink="/auth/register">Register</a>
+    }
+  </nav>
+</mat-toolbar>

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>ShopFlow</title>
+  <base href="/" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="ShopFlow - your one-stop online store" />
+  <link href="https://fonts.googleapis.com/icon?family=Material+Icons" rel="stylesheet" />
+
+  <!--
+    Runtime environment configuration.
+    In production this file is regenerated at container startup by
+    docker-entrypoint.sh (via envsubst against assets/env.template.js),
+    which injects the real API_BASE_URL without rebuilding the image.
+    It MUST load before the Angular bundle so ApiConfigService can read
+    window.__env.apiBaseUrl during app bootstrap. A synchronous, non-module
+    script tag placed in <head> guarantees this ordering ahead of Angular's
+    deferred module bundle scripts.
+  -->
+  <script src="assets/env.js"></script>
+</head>
+<body>
+  <app-root></app-root>
+</body>
+</html>

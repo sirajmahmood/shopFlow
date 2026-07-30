@@ -1,0 +1,242 @@
+# =============================================================================
+# Terraform CI/CD for infra/terraform/**.
+#
+# Today only infra/terraform/environments/dev exists; WORKING_DIR below is
+# pinned to it. When staging/prod environment roots are added, either
+# duplicate this workflow per environment root or convert `fmt-validate-scan`
+# / `plan` / `apply` into a `strategy.matrix` over
+# `infra/terraform/environments/*` - left as a follow-up so this file
+# doesn't reference directories that don't exist yet.
+#
+# --- OIDC (no ARM_CLIENT_SECRET) ------------------------------------------
+# The azurerm provider authenticates via `ARM_USE_OIDC=true` plus the same
+# federated-credential app registration used by the app workflows
+# (AZURE_CLIENT_ID / AZURE_TENANT_ID / AZURE_SUBSCRIPTION_ID secrets).
+# `azure/login@v2` performs the actual OIDC token exchange so both the `az`
+# CLI (used implicitly by some providers/tools) and the ARM_* env vars below
+# are backed by the same short-lived credential. See
+# reusable-java-service.yml's header comment for how the federated
+# credential itself is provisioned (owned by the infra team).
+#
+# --- Expected GitHub configuration ----------------------------------------
+# Secrets:   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID
+# Environment: "production-infra" (Settings -> Environments) configured
+#              with required reviewers, gating the `apply` job only.
+# =============================================================================
+name: Terraform
+
+on:
+  pull_request:
+    paths:
+      - "infra/terraform/**"
+      - ".github/workflows/terraform.yml"
+  push:
+    branches: [main]
+    paths:
+      - "infra/terraform/**"
+      - ".github/workflows/terraform.yml"
+  workflow_dispatch: {}
+
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: write # required to post/update the plan-output PR comment
+
+concurrency:
+  group: terraform-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TF_VERSION: "1.9.5"
+  WORKING_DIR: infra/terraform/environments/dev
+  # azurerm provider OIDC auth - no ARM_CLIENT_SECRET anywhere.
+  ARM_USE_OIDC: "true"
+  ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # fmt-validate-scan: fast, safe checks that run on every PR and push.
+  # No infrastructure is changed by this job.
+  # ---------------------------------------------------------------------------
+  fmt-validate-scan:
+    name: Format, Validate, Scan
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ env.WORKING_DIR }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: terraform fmt (check only)
+        run: terraform fmt -check -recursive -diff
+
+      # OIDC login so `terraform init` can reach the azurerm remote backend
+      # (storage account container is provisioned/owned by the infra team;
+      # its name/key are supplied via the backend "azurerm" block already
+      # committed in infra/terraform, or via -backend-config in this init
+      # call if the infra team parameterizes it - see infra/terraform/README.md).
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: terraform init
+        run: terraform init -input=false
+
+      - name: terraform validate
+        run: terraform validate
+
+      # tflint catches Azure-provider-specific mistakes (deprecated
+      # arguments, invalid instance types, etc.) beyond what `validate`
+      # checks syntactically. Alternatives (pick one, or layer both):
+      #   - checkov (bridgecrewio/checkov-action) - broad policy-as-code /
+      #     compliance scanning (CIS benchmarks, secrets detection, etc.)
+      #   - tfsec (aquasecurity/tfsec-action) - Azure security misconfig
+      #     scanning, now merged into Trivy's `trivy config` command.
+      - name: Set up tflint
+        uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: latest
+
+      - name: tflint init
+        run: tflint --init
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run tflint
+        run: tflint --recursive --format compact
+
+  # ---------------------------------------------------------------------------
+  # plan: PR-only. Produces a plan and posts it as a PR comment so reviewers
+  # can see the exact infrastructure diff without checking out the branch.
+  # Never applies anything.
+  # ---------------------------------------------------------------------------
+  plan:
+    name: Plan (PR)
+    needs: fmt-validate-scan
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ env.WORKING_DIR }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: terraform init
+        run: terraform init -input=false
+
+      - name: terraform plan
+        id: plan
+        run: |
+          terraform plan -input=false -no-color -out=tfplan | tee plan_output.txt
+          echo "exitcode=$?" >> "$GITHUB_OUTPUT"
+        continue-on-error: true
+
+      - name: Read plan output (truncated for comment)
+        id: read-plan
+        run: |
+          {
+            echo 'plan<<EOF'
+            tail -c 60000 ${{ env.WORKING_DIR }}/plan_output.txt
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      # Posts/updates a single sticky PR comment with the plan output.
+      # actions/github-script keeps this dependency-free; dedicated
+      # alternatives include `dflook/terraform-plan` or
+      # `robburger/terraform-pr-commenter`.
+      - name: Comment plan on PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const marker = "<!-- terraform-plan-dev -->";
+            const body = `${marker}\n### Terraform Plan (dev)\n\n<details><summary>Show plan</summary>\n\n\`\`\`terraform\n${{ steps.read-plan.outputs.plan }}\n\`\`\`\n\n</details>`;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(c => c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+      - name: Fail if plan errored
+        if: steps.plan.outputs.exitcode == '1'
+        run: exit 1
+
+  # ---------------------------------------------------------------------------
+  # apply: only on push to main. Gated by the "production-infra" GitHub
+  # Environment's required reviewers - the job pauses here until a human
+  # approves, even though it targets the "dev" Terraform state today (the
+  # gate exists because infra changes are inherently higher-blast-radius
+  # than an app deploy, regardless of which env root they target).
+  # ---------------------------------------------------------------------------
+  apply:
+    name: Apply (main)
+    needs: fmt-validate-scan
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production-infra
+    concurrency:
+      group: terraform-apply-dev
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: ${{ env.WORKING_DIR }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: terraform init
+        run: terraform init -input=false
+
+      - name: terraform apply
+        run: terraform apply -input=false -auto-approve

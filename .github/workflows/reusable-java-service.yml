@@ -1,0 +1,309 @@
+# =============================================================================
+# Reusable workflow: build, test, containerize and deploy a ShopFlow Java
+# (Spring Boot 4.1 / Java 17 / Maven) microservice to Azure Container Apps.
+#
+# Called by the four thin trigger workflows: catalog-service.yml,
+# cart-service.yml, order-service.yml, user-service.yml.
+#
+# --- Azure AD OIDC federated login (no client secrets) -----------------------
+# This workflow authenticates to Azure using a federated identity credential
+# (workload identity federation), NOT a client secret. The infra/Terraform
+# team owns creation of:
+#   - An Azure AD App Registration + Service Principal per environment
+#     (or one SP with role assignments scoped per resource group).
+#   - A Federated Credential on that App Registration trusting GitHub OIDC
+#     tokens, e.g. subject "repo:<org>/<repo>:environment:staging" (for
+#     environment-gated deploys) or "repo:<org>/<repo>:ref:refs/heads/main"
+#     (for branch-triggered jobs without an `environment:`). See the
+#     infra/terraform/README.md (owned by the infra team) for the exact
+#     `azuread_application_federated_identity_credential` resources.
+# No ARM_CLIENT_SECRET / AZURE_CLIENT_SECRET is ever stored in GitHub.
+#
+# --- Expected GitHub configuration -------------------------------------------
+# Secrets (Repository or Environment scoped):
+#   AZURE_CLIENT_ID       - App Registration (client) ID used for OIDC login
+#   AZURE_TENANT_ID       - Azure AD tenant ID
+#   AZURE_SUBSCRIPTION_ID - Target subscription ID
+# Variables (Repository scoped unless noted):
+#   ACR_LOGIN_SERVER      - e.g. acrshopflowdev.azurecr.io. ShopFlow uses a
+#                            single shared ACR that all environments pull
+#                            from, which is what enables true "build once,
+#                            deploy many" promotion of the same image digest
+#                            from dev -> staging -> prod. (If your org
+#                            provisions a separate ACR per environment
+#                            instead, make this an Environment-scoped
+#                            variable and add `environment: ${{ inputs.environment }}`
+#                            to the build-push-image job as well.)
+# =============================================================================
+name: Reusable - Java Service CI/CD
+
+on:
+  workflow_call:
+    inputs:
+      service-name:
+        description: "Short service name, e.g. catalog, cart, order, user"
+        required: true
+        type: string
+      service-path:
+        description: "Path to the service module, e.g. services/catalog-service"
+        required: true
+        type: string
+      port:
+        description: "Container port the Spring Boot app listens on"
+        required: true
+        type: number
+      environment:
+        description: "Target environment: dev | staging | prod"
+        required: true
+        type: string
+      run-deploy:
+        description: "Whether the deploy job should execute (false for PR builds)"
+        required: false
+        type: boolean
+        default: true
+      image-tag:
+        description: >
+          Optional pre-built image tag (git SHA) to deploy without rebuilding.
+          Used for build-once-deploy-many promotion, e.g. promoting a
+          SHA already validated in staging straight to prod. When empty,
+          the workflow builds fresh from the current checkout and tags with
+          github.sha.
+        required: false
+        type: string
+        default: ""
+    secrets:
+      AZURE_CLIENT_ID:
+        required: true
+      AZURE_TENANT_ID:
+        required: true
+      AZURE_SUBSCRIPTION_ID:
+        required: true
+
+# id-token: write is required for azure/login to exchange a GitHub OIDC token
+# for an Azure AD access token (federated credential flow).
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # build-test: compiles the service and runs unit tests via `mvn verify`.
+  # Runs for every trigger (push, PR, dispatch, promotion) since it is cheap
+  # and gives fast feedback. Skipped implicitly when promoting a pre-built
+  # image (image-tag supplied) since rebuilding would defeat the purpose of
+  # build-once-deploy-many.
+  # ---------------------------------------------------------------------------
+  build-test:
+    name: Build & Test
+    if: inputs.image-tag == ''
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.service-path }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Temurin JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: ${{ inputs.service-path }}/pom.xml
+
+      - name: Build and run unit tests (mvn verify)
+        run: mvn -B verify
+
+      - name: Upload surefire test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.service-name }}-surefire-reports
+          path: ${{ inputs.service-path }}/target/surefire-reports/**
+          if-no-files-found: warn
+          retention-days: 14
+
+      # OWASP dependency-check scans the resolved Maven dependency tree for
+      # known CVEs (NVD data feed). Kept non-blocking (continue-on-error)
+      # until the team has triaged an initial baseline of findings; flip
+      # continue-on-error to false (or tune -DfailBuildOnCVSS) to hard-gate
+      # once the baseline is clean. Alternative: Snyk, GitHub Dependabot
+      # alerts (already free for the repo), or Trivy fs scan.
+      - name: OWASP dependency-check (vulnerability scan)
+        run: >
+          mvn -B org.owasp:dependency-check-maven:check
+          -DfailBuildOnCVSS=9
+          -Dformat=HTML
+        continue-on-error: true
+
+      - name: Upload dependency-check report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.service-name }}-dependency-check-report
+          path: ${{ inputs.service-path }}/target/dependency-check-report.html
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # ---------------------------------------------------------------------------
+  # build-push-image: builds the Docker image once and pushes it to the
+  # shared ACR tagged with both the immutable git SHA and a floating
+  # environment-agnostic `latest`. This is the single "build" step in
+  # build-once-deploy-many: every environment's deploy job below (or a later
+  # promotion run using `image-tag`) reuses this exact image digest.
+  # Skipped when promoting a pre-built image-tag.
+  # ---------------------------------------------------------------------------
+  build-push-image:
+    name: Build & Push Image
+    needs: build-test
+    if: |
+      always() && !cancelled() &&
+      inputs.image-tag == '' &&
+      (needs.build-test.result == 'success') &&
+      github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      image-tag: ${{ github.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # OIDC login: exchanges the job's GitHub-issued OIDC token for an Azure
+      # AD access token using the federated credential configured on the
+      # AZURE_CLIENT_ID app registration. No secret credential is stored.
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # `az acr login` uses the already-authenticated az session to configure
+      # a short-lived Docker credential - no ACR admin user / password needed.
+      # Alternative: azure/docker-login@v2 (same effect, dedicated action).
+      - name: Log in to ACR
+        run: |
+          ACR_NAME=$(echo "${{ vars.ACR_LOGIN_SERVER }}" | cut -d'.' -f1)
+          az acr login --name "$ACR_NAME"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ inputs.service-path }}
+          file: ${{ inputs.service-path }}/Dockerfile
+          push: true
+          tags: |
+            ${{ vars.ACR_LOGIN_SERVER }}/${{ inputs.service-name }}:${{ github.sha }}
+            ${{ vars.ACR_LOGIN_SERVER }}/${{ inputs.service-name }}:latest
+          cache-from: type=gha,scope=${{ inputs.service-name }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.service-name }}
+
+  # ---------------------------------------------------------------------------
+  # deploy: updates the target Container App to the built (or promoted)
+  # image, then runs a smoke test against the service's actuator health
+  # endpoint. Declaring `environment:` here (and nowhere else) is what scopes
+  # GitHub's required-reviewer protection rules to just this job - build and
+  # test happen unattended, but a human must approve before staging/prod
+  # traffic is touched. Configure the "staging" and "prod" GitHub
+  # Environments (Settings -> Environments) with required reviewers; "dev"
+  # is typically left unprotected for fast iteration.
+  # ---------------------------------------------------------------------------
+  deploy:
+    name: Deploy
+    needs: [build-test, build-push-image]
+    if: |
+      always() && !cancelled() &&
+      inputs.run-deploy == true &&
+      github.event_name != 'pull_request' &&
+      (needs.build-push-image.result == 'success' || needs.build-push-image.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    concurrency:
+      group: deploy-${{ inputs.service-name }}-${{ inputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - name: Resolve image tag to deploy
+        id: resolve
+        run: |
+          if [ -n "${{ inputs.image-tag }}" ]; then
+            echo "tag=${{ inputs.image-tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # Using the az CLI directly for full control over the update command
+      # and to keep the rollback/smoke-test steps below in plain bash.
+      # Alternative: azure/container-apps-deploy-action@v2 wraps build+push+
+      # deploy in one step; not used here because build/push already happened
+      # above (build-once-deploy-many) and we only need the "deploy" half.
+      - name: Deploy image to Container App
+        run: |
+          az containerapp update \
+            --name "ca-shopflow-${{ inputs.service-name }}-${{ inputs.environment }}" \
+            --resource-group "rg-shopflow-${{ inputs.environment }}" \
+            --image "${{ vars.ACR_LOGIN_SERVER }}/${{ inputs.service-name }}:${{ steps.resolve.outputs.tag }}"
+
+      # ACA terminates TLS at the environment's ingress and always fronts the
+      # app on 443 externally (or via internal-only ingress inside the ACA
+      # environment), regardless of the container's target `port`
+      # (${{ inputs.port }} is the app's internal listen port used by the
+      # Container App's ingress configuration in Terraform, not the public
+      # URL port). Spring Boot Actuator exposes /actuator/health.
+      - name: Smoke test - actuator health endpoint
+        run: |
+          FQDN=$(az containerapp show \
+            --name "ca-shopflow-${{ inputs.service-name }}-${{ inputs.environment }}" \
+            --resource-group "rg-shopflow-${{ inputs.environment }}" \
+            --query properties.configuration.ingress.fqdn -o tsv)
+
+          echo "Probing https://${FQDN}/actuator/health"
+          for attempt in $(seq 1 10); do
+            if curl -fsS "https://${FQDN}/actuator/health" | grep -q '"status":"UP"'; then
+              echo "Smoke test passed on attempt ${attempt}"
+              exit 0
+            fi
+            echo "Attempt ${attempt} not healthy yet, retrying in 10s..."
+            sleep 10
+          done
+          echo "::error::Smoke test failed after 10 attempts"
+          exit 1
+
+      # If the smoke test above failed, this step (only) runs and rolls the
+      # Container App back to the previous active revision so a bad deploy
+      # doesn't stay serving traffic.
+      - name: Rollback to previous revision on smoke-test failure
+        if: failure()
+        run: |
+          APP_NAME="ca-shopflow-${{ inputs.service-name }}-${{ inputs.environment }}"
+          RG_NAME="rg-shopflow-${{ inputs.environment }}"
+
+          PREV_REVISION=$(az containerapp revision list \
+            --name "$APP_NAME" \
+            --resource-group "$RG_NAME" \
+            --query "sort_by([?properties.active], &properties.createdTime)[-2].name" \
+            -o tsv)
+
+          if [ -n "$PREV_REVISION" ]; then
+            echo "Rolling back to previous revision: $PREV_REVISION"
+            az containerapp revision activate \
+              --revision "$PREV_REVISION" \
+              --resource-group "$RG_NAME"
+            az containerapp ingress traffic set \
+              --name "$APP_NAME" \
+              --resource-group "$RG_NAME" \
+              --revision-weight "${PREV_REVISION}=100"
+          else
+            echo "::error::No previous revision found to roll back to - manual intervention required"
+            exit 1
+          fi

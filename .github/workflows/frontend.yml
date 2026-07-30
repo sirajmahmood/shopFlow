@@ -1,0 +1,259 @@
+# =============================================================================
+# CI/CD for frontend/shopflow-web (Angular 22, npm, nginx-served Dockerfile).
+# Mirrors the shape of the Java service pipelines (reusable-java-service.yml)
+# so the two stacks are easy to reason about side by side, but is self
+# contained here since only one frontend app exists today.
+#
+# --- OIDC / secrets ------------------------------------------------------
+# Same federated-credential pattern as the Java services: azure/login@v2
+# exchanges a GitHub OIDC token for an Azure AD token via a federated
+# credential on the AZURE_CLIENT_ID app registration - no client secret is
+# stored. See reusable-java-service.yml for the fuller explanation and the
+# infra team's Terraform resource that provisions the federated credential.
+#
+# Expected GitHub configuration:
+#   Secrets:   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID
+#   Variables: ACR_LOGIN_SERVER (e.g. acrshopflowdev.azurecr.io - shared ACR)
+#
+# Branch -> environment mapping (build-once-deploy-many across envs):
+#   develop -> staging (environment protection: required reviewer)
+#   main    -> prod    (environment protection: required reviewer)
+#   pull_request -> build-test only, no image push, no deploy
+#   workflow_dispatch -> manual deploy to any environment, optionally
+#     promoting a previously built image via `image-tag` instead of rebuilding
+# =============================================================================
+name: Frontend (shopflow-web)
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - "frontend/shopflow-web/**"
+      - ".github/workflows/frontend.yml"
+  pull_request:
+    paths:
+      - "frontend/shopflow-web/**"
+      - ".github/workflows/frontend.yml"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        default: dev
+        type: choice
+        options: [dev, staging, prod]
+      image-tag:
+        description: "Optional: existing git SHA to promote without rebuilding"
+        required: false
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: frontend-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  SERVICE_PATH: frontend/shopflow-web
+  SERVICE_NAME: shopflow-web
+
+jobs:
+  determine-target:
+    name: Determine target environment
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.target.outputs.environment }}
+      run-deploy: ${{ steps.target.outputs.run-deploy }}
+    steps:
+      - id: target
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "environment=${{ inputs.environment }}" >> "$GITHUB_OUTPUT"
+            echo "run-deploy=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "environment=dev" >> "$GITHUB_OUTPUT"
+            echo "run-deploy=false" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            echo "environment=prod" >> "$GITHUB_OUTPUT"
+            echo "run-deploy=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref }}" = "refs/heads/develop" ]; then
+            echo "environment=staging" >> "$GITHUB_OUTPUT"
+            echo "run-deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "environment=dev" >> "$GITHUB_OUTPUT"
+            echo "run-deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-test:
+    name: Build & Test
+    if: github.event_name != 'workflow_dispatch' || inputs.image-tag == ''
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ env.SERVICE_PATH }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ${{ env.SERVICE_PATH }}/package-lock.json
+
+      - name: Install dependencies (npm ci)
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint --if-present
+
+      # Headless Chrome is required for Karma in CI (no display server on
+      # the runner). ChromeHeadless is available out of the box on
+      # ubuntu-latest runners; if karma.conf.js doesn't already define a
+      # ChromeHeadless launcher/browsers entry, add one via
+      # karma-chrome-launcher and set CHROME_BIN if needed.
+      - name: Unit tests (Karma/Jasmine, headless)
+        run: npm run test -- --watch=false --browsers=ChromeHeadless
+
+      - name: Production build
+        run: npm run build
+
+      - name: Upload build artifact (dist/)
+        uses: actions/upload-artifact@v4
+        with:
+          name: shopflow-web-dist
+          path: ${{ env.SERVICE_PATH }}/dist/**
+          retention-days: 14
+
+  build-push-image:
+    name: Build & Push Image
+    needs: build-test
+    if: |
+      always() && !cancelled() &&
+      (github.event_name != 'workflow_dispatch' || inputs.image-tag == '') &&
+      needs.build-test.result == 'success' &&
+      github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Log in to ACR
+        run: |
+          ACR_NAME=$(echo "${{ vars.ACR_LOGIN_SERVER }}" | cut -d'.' -f1)
+          az acr login --name "$ACR_NAME"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ env.SERVICE_PATH }}
+          file: ${{ env.SERVICE_PATH }}/Dockerfile
+          push: true
+          tags: |
+            ${{ vars.ACR_LOGIN_SERVER }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
+            ${{ vars.ACR_LOGIN_SERVER }}/${{ env.SERVICE_NAME }}:latest
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+  deploy:
+    name: Deploy
+    needs: [determine-target, build-test, build-push-image]
+    if: |
+      always() && !cancelled() &&
+      needs.determine-target.outputs.run-deploy == 'true' &&
+      github.event_name != 'pull_request' &&
+      (needs.build-push-image.result == 'success' || needs.build-push-image.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment: ${{ needs.determine-target.outputs.environment }}
+    concurrency:
+      group: deploy-shopflow-web-${{ needs.determine-target.outputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - name: Resolve image tag to deploy
+        id: resolve
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.image-tag }}" ]; then
+            echo "tag=${{ inputs.image-tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy image to Container App
+        env:
+          ENVIRONMENT: ${{ needs.determine-target.outputs.environment }}
+        run: |
+          az containerapp update \
+            --name "ca-shopflow-web-${ENVIRONMENT}" \
+            --resource-group "rg-shopflow-${ENVIRONMENT}" \
+            --image "${{ vars.ACR_LOGIN_SERVER }}/${{ env.SERVICE_NAME }}:${{ steps.resolve.outputs.tag }}"
+
+      # nginx serves a lightweight /health endpoint (see frontend README)
+      # separate from the SPA's own routes, for exactly this purpose.
+      - name: Smoke test - nginx /health endpoint
+        env:
+          ENVIRONMENT: ${{ needs.determine-target.outputs.environment }}
+        run: |
+          FQDN=$(az containerapp show \
+            --name "ca-shopflow-web-${ENVIRONMENT}" \
+            --resource-group "rg-shopflow-${ENVIRONMENT}" \
+            --query properties.configuration.ingress.fqdn -o tsv)
+
+          echo "Probing https://${FQDN}/health"
+          for attempt in $(seq 1 10); do
+            if curl -fsS -o /dev/null -w "%{http_code}" "https://${FQDN}/health" | grep -q "200"; then
+              echo "Smoke test passed on attempt ${attempt}"
+              exit 0
+            fi
+            echo "Attempt ${attempt} not healthy yet, retrying in 10s..."
+            sleep 10
+          done
+          echo "::error::Smoke test failed after 10 attempts"
+          exit 1
+
+      - name: Rollback to previous revision on smoke-test failure
+        if: failure()
+        env:
+          ENVIRONMENT: ${{ needs.determine-target.outputs.environment }}
+        run: |
+          APP_NAME="ca-shopflow-web-${ENVIRONMENT}"
+          RG_NAME="rg-shopflow-${ENVIRONMENT}"
+
+          PREV_REVISION=$(az containerapp revision list \
+            --name "$APP_NAME" \
+            --resource-group "$RG_NAME" \
+            --query "sort_by([?properties.active], &properties.createdTime)[-2].name" \
+            -o tsv)
+
+          if [ -n "$PREV_REVISION" ]; then
+            echo "Rolling back to previous revision: $PREV_REVISION"
+            az containerapp revision activate \
+              --revision "$PREV_REVISION" \
+              --resource-group "$RG_NAME"
+            az containerapp ingress traffic set \
+              --name "$APP_NAME" \
+              --resource-group "$RG_NAME" \
+              --revision-weight "${PREV_REVISION}=100"
+          else
+            echo "::error::No previous revision found to roll back to - manual intervention required"
+            exit 1
+          fi

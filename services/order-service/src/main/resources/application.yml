@@ -1,0 +1,100 @@
+spring:
+  application:
+    name: order-service
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:local}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: false
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+
+server:
+  port: 8083
+
+jwt:
+  # Must match user-service's JWT_SECRET exactly — order-service validates
+  # tokens locally rather than calling user-service per request.
+  secret: ${JWT_SECRET}
+
+cart-service:
+  base-url: ${CART_SERVICE_URL:http://shopflow-cart}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: when-authorized
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+  azure-monitor:
+    metrics:
+      export:
+        connection-string: ${APPLICATIONINSIGHTS_CONNECTION_STRING:}
+        enabled: ${APPLICATIONINSIGHTS_ENABLED:false}
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+  api-docs:
+    path: /v3/api-docs
+
+info:
+  app:
+    name: order-service
+    description: ShopFlow order placement and history service
+
+---
+spring:
+  config:
+    activate:
+      on-profile: local
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:ordersdb}
+    username: ${DB_USERNAME:shopflow}
+    password: ${DB_PASSWORD:shopflow_local_dev}
+    driver-class-name: org.postgresql.Driver
+
+logging:
+  level:
+    com.shopflow.order: DEBUG
+
+---
+spring:
+  config:
+    activate:
+      on-profile: azure
+  datasource:
+    url: jdbc:postgresql://${DB_HOST}:${DB_PORT:5432}/${DB_NAME:ordersdb}
+    # Passwordless auth via spring-cloud-azure-starter-jdbc-postgresql: the
+    # container's user-assigned Managed Identity authenticates to Azure DB for
+    # PostgreSQL, no password/secret required. AZURE_POSTGRES_USERNAME must be
+    # the Postgres role mapped to that identity's Azure AD principal.
+    username: ${AZURE_POSTGRES_USERNAME:}
+    azure:
+      passwordless-enabled: true
+  cloud:
+    azure:
+      credential:
+        managed-identity-enabled: true
+
+logging:
+  level:
+    com.shopflow.order: INFO

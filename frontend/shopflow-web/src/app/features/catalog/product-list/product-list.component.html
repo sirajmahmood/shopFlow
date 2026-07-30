@@ -1,0 +1,66 @@
+<section class="product-list">
+  <div class="product-list__toolbar">
+    <h1>Products</h1>
+
+    <mat-form-field appearance="outline" class="product-list__category-filter">
+      <mat-label>Category</mat-label>
+      <mat-select
+        [ngModel]="selectedCategoryId()"
+        (ngModelChange)="onCategoryChange($event)"
+      >
+        <mat-option [value]="null">All categories</mat-option>
+        @for (category of categories(); track category.id) {
+          <mat-option [value]="category.id">{{ category.name }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+  </div>
+
+  @if (isLoading()) {
+    <app-loading-spinner message="Loading products..."></app-loading-spinner>
+  } @else if (!hasProducts()) {
+    <div class="empty-state">
+      <p>No products found.</p>
+    </div>
+  } @else {
+    <div class="product-list__grid">
+      @for (product of products(); track product.id) {
+        <a class="product-card" [routerLink]="['/products', product.id]">
+          <mat-card appearance="outlined">
+            @if (product.imageUrl) {
+              <img mat-card-image [src]="product.imageUrl" [alt]="product.name" />
+            }
+            <mat-card-content>
+              <h3>{{ product.name }}</h3>
+              <p class="product-card__price">{{ product.price | number: '1.2-2' }} {{ product.currency }}</p>
+              @if (product.stockQuantity <= 0) {
+                <p class="product-card__out-of-stock">Out of stock</p>
+              }
+            </mat-card-content>
+            <mat-card-actions>
+              <button
+                mat-flat-button
+                color="primary"
+                type="button"
+                [disabled]="product.stockQuantity <= 0"
+                (click)="addToCart(product, $event)"
+              >
+                <mat-icon aria-hidden="true">add_shopping_cart</mat-icon>
+                Add to Cart
+              </button>
+            </mat-card-actions>
+          </mat-card>
+        </a>
+      }
+    </div>
+
+    <mat-paginator
+      [length]="totalElements()"
+      [pageSize]="size()"
+      [pageIndex]="page()"
+      [pageSizeOptions]="[12, 24, 48]"
+      (page)="onPageChange($event)"
+      aria-label="Select products page"
+    ></mat-paginator>
+  }
+</section>

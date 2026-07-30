@@ -1,0 +1,40 @@
+# Copy this file to terraform.tfvars and fill in real values.
+# terraform.tfvars is (correctly) gitignored - never commit real secrets or
+# subscription/tenant IDs for shared repos if that's a concern for your org.
+
+subscription_id = "00000000-0000-0000-0000-000000000000"
+tenant_id        = "11111111-1111-1111-1111-111111111111"
+
+location = "eastus2"
+
+# --- PostgreSQL Azure AD administrator --------------------------------
+# Typically a security group of DBAs/platform engineers, or (for solo dev)
+# your own user object ID: `az ad signed-in-user show --query id -o tsv`
+postgres_aad_admin_object_id      = "22222222-2222-2222-2222-222222222222"
+postgres_aad_admin_principal_name = "shopflow-dba@example.com"
+postgres_aad_admin_principal_type = "User"
+
+# --- APIM ----------------------------------------------------------------
+apim_publisher_name  = "ShopFlow"
+apim_publisher_email = "platform-team@example.com"
+apim_sku_name          = "Developer_1" # switch to "Premium_1" for a prod-grade SLA
+
+# --- Key Vault firewall (leave empty for a fully private vault) --------
+key_vault_allowed_ip_ranges = []
+
+# --- Container images -----------------------------------------------------
+# Normally supplied by CI/CD (`-var-file` or `-var` per pipeline run) rather
+# than hand-edited here.
+image_tags = {
+  catalog-service = "latest"
+  cart-service     = "latest"
+  order-service    = "latest"
+  user-service     = "latest"
+  shopflow-web     = "latest"
+}
+
+# --- TLS certificate for the Application Gateway -------------------------
+# TODO: populate once a real certificate exists. Until then `terraform
+# apply` will fail on the HTTPS listener - see modules/app-gateway for the
+# dev-only inline PFX fallback (ssl_certificate_data / ssl_certificate_password).
+# ssl_certificate_key_vault_secret_id = "https://kv-shopflowdevxxxx.vault.azure.net/secrets/shopflow-tls-cert"

@@ -1,0 +1,48 @@
+<section class="product-detail">
+  <a routerLink="/products" class="product-detail__back">
+    <mat-icon aria-hidden="true">arrow_back</mat-icon>
+    Back to products
+  </a>
+
+  @if (isLoading()) {
+    <app-loading-spinner message="Loading product..."></app-loading-spinner>
+  } @else if (notFound()) {
+    <div class="empty-state">
+      <p>We couldn't find that product.</p>
+    </div>
+  } @else if (product(); as p) {
+    <mat-card appearance="outlined" class="product-detail__card">
+      @if (p.imageUrl) {
+        <img [src]="p.imageUrl" [alt]="p.name" class="product-detail__image" />
+      }
+
+      <mat-card-content>
+        <h1>{{ p.name }}</h1>
+        <p class="product-detail__sku">SKU: {{ p.sku }}</p>
+        <p class="product-detail__price">{{ p.price | number: '1.2-2' }} {{ p.currency }}</p>
+        <p>{{ p.description }}</p>
+
+        @if (p.stockQuantity > 0) {
+          <p class="product-detail__stock">{{ p.stockQuantity }} in stock</p>
+
+          <div class="product-detail__quantity">
+            <button mat-icon-button type="button" (click)="decrement()" aria-label="Decrease quantity">
+              <mat-icon>remove</mat-icon>
+            </button>
+            <span>{{ quantity() }}</span>
+            <button mat-icon-button type="button" (click)="increment()" aria-label="Increase quantity">
+              <mat-icon>add</mat-icon>
+            </button>
+          </div>
+
+          <button mat-flat-button color="primary" type="button" (click)="addToCart()">
+            <mat-icon aria-hidden="true">add_shopping_cart</mat-icon>
+            Add to Cart
+          </button>
+        } @else {
+          <p class="product-detail__out-of-stock">Out of stock</p>
+        }
+      </mat-card-content>
+    </mat-card>
+  }
+</section>

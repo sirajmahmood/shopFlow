@@ -1,0 +1,67 @@
+<section class="order-detail">
+  <a routerLink="/orders" class="order-detail__back">
+    <mat-icon aria-hidden="true">arrow_back</mat-icon>
+    Back to orders
+  </a>
+
+  @if (isLoading()) {
+    <app-loading-spinner message="Loading order..."></app-loading-spinner>
+  } @else if (notFound()) {
+    <div class="empty-state">
+      <p>We couldn't find that order.</p>
+    </div>
+  } @else if (order(); as o) {
+    <mat-card appearance="outlined">
+      <mat-card-header>
+        <mat-card-title>Order #{{ o.id }}</mat-card-title>
+        <mat-card-subtitle>{{ o.createdAt | date: 'medium' }}</mat-card-subtitle>
+      </mat-card-header>
+
+      <mat-card-content>
+        <mat-chip-set>
+          <mat-chip>{{ o.status }}</mat-chip>
+        </mat-chip-set>
+
+        <h3>Shipping Address</h3>
+        <p>
+          {{ o.shippingAddress.line1 }}
+          @if (o.shippingAddress.line2) {
+            , {{ o.shippingAddress.line2 }}
+          }
+          <br />
+          {{ o.shippingAddress.city }}, {{ o.shippingAddress.state }} {{ o.shippingAddress.postalCode }}
+          <br />
+          {{ o.shippingAddress.country }}
+        </p>
+
+        <h3>Items</h3>
+        <table mat-table [dataSource]="o.items" class="order-detail__table">
+          <ng-container matColumnDef="product">
+            <th mat-header-cell *matHeaderCellDef>Product</th>
+            <td mat-cell *matCellDef="let item">{{ item.productName }}</td>
+          </ng-container>
+
+          <ng-container matColumnDef="unitPrice">
+            <th mat-header-cell *matHeaderCellDef>Unit Price</th>
+            <td mat-cell *matCellDef="let item">{{ item.unitPrice | number: '1.2-2' }}</td>
+          </ng-container>
+
+          <ng-container matColumnDef="quantity">
+            <th mat-header-cell *matHeaderCellDef>Quantity</th>
+            <td mat-cell *matCellDef="let item">{{ item.quantity }}</td>
+          </ng-container>
+
+          <ng-container matColumnDef="lineTotal">
+            <th mat-header-cell *matHeaderCellDef>Total</th>
+            <td mat-cell *matCellDef="let item">{{ item.lineTotal | number: '1.2-2' }}</td>
+          </ng-container>
+
+          <tr mat-header-row *matHeaderRowDef="displayedColumns"></tr>
+          <tr mat-row *matRowDef="let row; columns: displayedColumns"></tr>
+        </table>
+
+        <p class="order-detail__total">Total: {{ o.totalPrice | number: '1.2-2' }}</p>
+      </mat-card-content>
+    </mat-card>
+  }
+</section>

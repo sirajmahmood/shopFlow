@@ -1,0 +1,102 @@
+spring:
+  application:
+    name: user-service
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:local}
+  # AuthService does its own BCrypt check; no Spring Security UserDetailsService is
+  # wired up, so silence Boot's "using generated security password" default user.
+  autoconfigure:
+    exclude: org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: false
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+
+server:
+  port: 8084
+
+jwt:
+  secret: ${JWT_SECRET}
+  issuer: shopflow-user-service
+  access-token-ttl-minutes: ${JWT_ACCESS_TOKEN_TTL_MINUTES:60}
+  refresh-token-ttl-days: ${JWT_REFRESH_TOKEN_TTL_DAYS:30}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: when-authorized
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+  azure-monitor:
+    metrics:
+      export:
+        connection-string: ${APPLICATIONINSIGHTS_CONNECTION_STRING:}
+        enabled: ${APPLICATIONINSIGHTS_ENABLED:false}
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+  api-docs:
+    path: /v3/api-docs
+
+info:
+  app:
+    name: user-service
+    description: ShopFlow user accounts and authentication service
+
+---
+spring:
+  config:
+    activate:
+      on-profile: local
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:usersdb}
+    username: ${DB_USERNAME:shopflow}
+    password: ${DB_PASSWORD:shopflow_local_dev}
+    driver-class-name: org.postgresql.Driver
+
+logging:
+  level:
+    com.shopflow.user: DEBUG
+
+---
+spring:
+  config:
+    activate:
+      on-profile: azure
+  datasource:
+    url: jdbc:postgresql://${DB_HOST}:${DB_PORT:5432}/${DB_NAME:usersdb}
+    # Passwordless auth via spring-cloud-azure-starter-jdbc-postgresql: the
+    # container's user-assigned Managed Identity authenticates to Azure DB for
+    # PostgreSQL, no password/secret required. AZURE_POSTGRES_USERNAME must be
+    # the Postgres role mapped to that identity's Azure AD principal.
+    username: ${AZURE_POSTGRES_USERNAME:}
+    azure:
+      passwordless-enabled: true
+  cloud:
+    azure:
+      credential:
+        managed-identity-enabled: true
+
+logging:
+  level:
+    com.shopflow.user: INFO

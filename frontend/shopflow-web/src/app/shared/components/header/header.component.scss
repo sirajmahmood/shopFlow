@@ -1,0 +1,31 @@
+.header {
+  display: flex;
+  align-items: center;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+
+  &__brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 1.25rem;
+    font-weight: 600;
+    color: inherit;
+  }
+
+  &__spacer {
+    flex: 1 1 auto;
+  }
+
+  &__nav {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  &__link--active {
+    font-weight: 700;
+    text-decoration: underline;
+  }
+}

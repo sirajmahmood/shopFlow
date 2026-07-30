@@ -1,0 +1,101 @@
+server:
+  port: 8082
+
+spring:
+  application:
+    name: cart-service
+
+  jackson:
+    default-property-inclusion: non_null
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: when-authorized
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+  api-docs:
+    path: /v3/api-docs
+
+cart:
+  ttl-days: 7
+  catalog-service:
+    base-url: ${CATALOG_SERVICE_URL:http://shopflow-catalog}
+    connect-timeout-ms: 2000
+    read-timeout-ms: 3000
+    retry:
+      max-attempts: 3
+      backoff-initial-ms: 200
+      backoff-multiplier: 2.0
+
+---
+# ---------------------------------------------------------------------------
+# local profile - docker-compose based local dev
+# ---------------------------------------------------------------------------
+spring:
+  config:
+    activate:
+      on-profile: local
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      ssl:
+        enabled: ${REDIS_SSL:false}
+
+cart:
+  catalog-service:
+    base-url: ${CATALOG_SERVICE_URL:http://localhost:8081}
+
+logging:
+  level:
+    com.shopflow.cart: DEBUG
+
+---
+# ---------------------------------------------------------------------------
+# azure profile - Azure Container Apps
+# ---------------------------------------------------------------------------
+spring:
+  config:
+    activate:
+      on-profile: azure
+
+  data:
+    redis:
+      host: ${REDIS_HOST}
+      port: ${REDIS_PORT:6380}
+      password: ${REDIS_PASSWORD}
+      ssl:
+        enabled: ${REDIS_SSL:true}
+
+  cloud:
+    azure:
+      credential:
+        managed-identity-enabled: true
+
+cart:
+  catalog-service:
+    # ACA internal DNS name of the catalog-service Container App
+    base-url: ${CATALOG_SERVICE_URL:http://shopflow-catalog}
+
+logging:
+  level:
+    com.shopflow.cart: INFO

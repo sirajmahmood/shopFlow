@@ -1,0 +1,17 @@
+<div class="toast-container" aria-live="polite">
+  @for (toast of notification.messages(); track toast.id) {
+    <div class="toast" [class]="'toast--' + toast.type">
+      <mat-icon aria-hidden="true">{{ iconFor(toast.type) }}</mat-icon>
+      <span class="toast__message">{{ toast.message }}</span>
+      <button
+        mat-icon-button
+        type="button"
+        class="toast__dismiss"
+        aria-label="Dismiss notification"
+        (click)="dismiss(toast.id)"
+      >
+        <mat-icon aria-hidden="true">close</mat-icon>
+      </button>
+    </div>
+  }
+</div>

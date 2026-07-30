@@ -1,0 +1,25 @@
+.auth-page {
+  display: flex;
+  justify-content: center;
+  padding: 32px 16px;
+
+  &__submit {
+    margin-top: 8px;
+  }
+
+  &__footer {
+    padding: 0 16px 16px;
+    font-size: 0.9rem;
+    text-align: center;
+
+    a {
+      color: #1565c0;
+      font-weight: 600;
+    }
+  }
+}
+
+.auth-card {
+  width: 100%;
+  max-width: 420px;
+}

@@ -1,0 +1,36 @@
+.order-list {
+  &__items {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+}
+
+.order-card {
+  display: block;
+  color: inherit;
+
+  &__content {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+
+  &__id {
+    font-weight: 600;
+    margin: 0;
+  }
+
+  &__date {
+    margin: 0;
+    color: #52606d;
+    font-size: 0.85rem;
+  }
+
+  &__total {
+    font-weight: 700;
+    margin: 0;
+  }
+}

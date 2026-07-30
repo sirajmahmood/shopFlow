@@ -1,0 +1,145 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: catalog-service
+
+  jackson:
+    default-property-inclusion: non_null
+
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    locations: classpath:db/migration
+
+  cache:
+    type: redis
+    redis:
+      time-to-live: 5m
+      cache-null-values: false
+
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        format_sql: false
+        jdbc:
+          time_zone: UTC
+
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 10MB
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: when-authorized
+  health:
+    livenessstate:
+      enabled: true
+    readinessstate:
+      enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+  api-docs:
+    path: /v3/api-docs
+
+catalog:
+  blob:
+    container-name: product-images
+
+---
+# ---------------------------------------------------------------------------
+# local profile - docker-compose based local dev (plain Postgres/Redis creds)
+# ---------------------------------------------------------------------------
+spring:
+  config:
+    activate:
+      on-profile: local
+
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:catalogdb}
+    username: ${DB_USERNAME:catalog_user}
+    password: ${DB_PASSWORD:catalog_pass}
+    driver-class-name: org.postgresql.Driver
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      ssl:
+        enabled: ${REDIS_SSL:false}
+
+  cloud:
+    azure:
+      storage:
+        blob:
+          enabled: true
+          endpoint: ${AZURE_STORAGE_BLOB_ENDPOINT:http://localhost:10000/devstoreaccount1}
+          account-name: ${AZURE_STORAGE_ACCOUNT_NAME:devstoreaccount1}
+          # Local dev only: Azurite well-known key. Never used in azure profile.
+          account-key: ${AZURE_STORAGE_ACCOUNT_KEY:Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==}
+
+logging:
+  level:
+    com.shopflow.catalog: DEBUG
+
+---
+# ---------------------------------------------------------------------------
+# azure profile - Azure Container Apps: passwordless / managed identity auth
+# ---------------------------------------------------------------------------
+spring:
+  config:
+    activate:
+      on-profile: azure
+
+  datasource:
+    url: jdbc:postgresql://${DB_HOST}:${DB_PORT:5432}/${DB_NAME:catalogdb}
+    # No username/password: spring-cloud-azure-starter-jdbc-postgresql injects a
+    # Managed-Identity access token via the Postgresql AuthenticationPlugin.
+    azure:
+      passwordless-enabled: true
+
+  data:
+    redis:
+      host: ${REDIS_HOST}
+      port: ${REDIS_PORT:6380}
+      password: ${REDIS_PASSWORD}
+      ssl:
+        enabled: ${REDIS_SSL:true}
+
+  cloud:
+    azure:
+      credential:
+        managed-identity-enabled: true
+      storage:
+        blob:
+          enabled: true
+          account-name: ${AZURE_STORAGE_ACCOUNT_NAME}
+          # No account-key: DefaultAzureCredential / managed identity is used for auth.
+
+management:
+  otlp:
+    metrics:
+      export:
+        enabled: false
+
+logging:
+  level:
+    com.shopflow.catalog: INFO

@@ -1,0 +1,85 @@
+# =============================================================================
+# Trigger workflow for services/cart-service (Spring Boot 4.1, Java 17,
+# port 8082). Thin wrapper around reusable-java-service.yml - see that file
+# for the actual build/test/push/deploy logic and OIDC/secrets explanation.
+#
+# Branch -> environment mapping (build-once-deploy-many across envs):
+#   develop -> staging (environment protection: required reviewer)
+#   main    -> prod    (environment protection: required reviewer)
+#   pull_request -> build-test only, no image push, no deploy
+#   workflow_dispatch -> manual deploy to any environment, optionally
+#     promoting a previously built image via `image-tag` instead of rebuilding
+# =============================================================================
+name: Cart Service
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - "services/cart-service/**"
+      - ".github/workflows/cart-service.yml"
+      - ".github/workflows/reusable-java-service.yml"
+  pull_request:
+    paths:
+      - "services/cart-service/**"
+      - ".github/workflows/cart-service.yml"
+      - ".github/workflows/reusable-java-service.yml"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        default: dev
+        type: choice
+        options: [dev, staging, prod]
+      image-tag:
+        description: "Optional: existing git SHA to promote without rebuilding"
+        required: false
+        type: string
+
+concurrency:
+  group: cart-service-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  determine-target:
+    name: Determine target environment
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.target.outputs.environment }}
+      run-deploy: ${{ steps.target.outputs.run-deploy }}
+    steps:
+      - id: target
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "environment=${{ inputs.environment }}" >> "$GITHUB_OUTPUT"
+            echo "run-deploy=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "environment=dev" >> "$GITHUB_OUTPUT"
+            echo "run-deploy=false" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            echo "environment=prod" >> "$GITHUB_OUTPUT"
+            echo "run-deploy=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref }}" = "refs/heads/develop" ]; then
+            echo "environment=staging" >> "$GITHUB_OUTPUT"
+            echo "run-deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "environment=dev" >> "$GITHUB_OUTPUT"
+            echo "run-deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  ci-cd:
+    name: Build, Test, Deploy
+    needs: determine-target
+    uses: ./.github/workflows/reusable-java-service.yml
+    with:
+      service-name: cart
+      service-path: services/cart-service
+      port: 8082
+      environment: ${{ needs.determine-target.outputs.environment }}
+      run-deploy: ${{ needs.determine-target.outputs.run-deploy == 'true' }}
+      image-tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image-tag || '' }}
+    secrets:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}

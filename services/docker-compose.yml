@@ -1,0 +1,250 @@
+version: "3.9"
+
+# ShopFlow local development stack.
+#
+# Brings up shared local infra (Postgres, Redis, Azurite blob emulator) plus
+# all four microservices. Each service can also run standalone via
+# `mvn spring-boot:run -Dspring-boot.run.profiles=local` against this same
+# infra (see each service's README.md).
+#
+# One shared Postgres instance provisions a database per service on first
+# boot via ./postgres-init/01-init-databases.sh (usersdb, ordersdb,
+# catalogdb). cart-service is Redis-only and needs no database.
+
+name: shopflow
+
+services:
+  # ---------------------------------------------------------------------
+  # Shared infrastructure
+  # ---------------------------------------------------------------------
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: shopflow-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: shopflow
+      POSTGRES_PASSWORD: shopflow_local_dev
+      POSTGRES_DB: shopflow
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shopflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - shopflow-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: shopflow-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - shopflow-net
+
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:latest
+    container_name: shopflow-azurite
+    restart: unless-stopped
+    command: ["azurite", "--blobHost", "0.0.0.0", "--queueHost", "0.0.0.0", "--tableHost", "0.0.0.0", "--location", "/data", "--loose"]
+    ports:
+      - "10000:10000" # Blob
+      - "10001:10001" # Queue
+      - "10002:10002" # Table
+    volumes:
+      - azurite-data:/data
+    networks:
+      - shopflow-net
+
+  # ---------------------------------------------------------------------
+  # catalog-service (port 8081)
+  # ---------------------------------------------------------------------
+  catalog-service:
+    build:
+      context: ./catalog-service
+      dockerfile: Dockerfile
+    container_name: shopflow-catalog-service
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      azurite:
+        condition: service_started
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: catalogdb
+      DB_USERNAME: shopflow
+      DB_PASSWORD: shopflow_local_dev
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_SSL: "false"
+      AZURE_STORAGE_ACCOUNT_NAME: devstoreaccount1
+      # Azurite's well-known, public development account key — local dev only.
+      AZURE_STORAGE_ACCOUNT_KEY: "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
+      AZURE_STORAGE_BLOB_ENDPOINT: "http://azurite:10000/devstoreaccount1"
+      APPLICATIONINSIGHTS_CONNECTION_STRING: ""
+      JAVA_OPTS: "-Xms256m -Xmx512m"
+    ports:
+      - "8081:8081"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8081/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - shopflow-net
+
+  # ---------------------------------------------------------------------
+  # cart-service (port 8082)
+  # ---------------------------------------------------------------------
+  cart-service:
+    build:
+      context: ./cart-service
+      dockerfile: Dockerfile
+    container_name: shopflow-cart-service
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      catalog-service:
+        condition: service_started
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_SSL: "false"
+      CATALOG_SERVICE_URL: "http://catalog-service:8081"
+      APPLICATIONINSIGHTS_CONNECTION_STRING: ""
+      JAVA_OPTS: "-Xms256m -Xmx512m"
+    ports:
+      - "8082:8082"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8082/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - shopflow-net
+
+  # ---------------------------------------------------------------------
+  # order-service (port 8083)
+  # ---------------------------------------------------------------------
+  order-service:
+    build:
+      context: ./order-service
+      dockerfile: Dockerfile
+    container_name: shopflow-order-service
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      cart-service:
+        condition: service_started
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: ordersdb
+      DB_USERNAME: shopflow
+      DB_PASSWORD: shopflow_local_dev
+      JWT_SECRET: "local-dev-only-change-me-please-32bytes-min-secret-key-value"
+      CART_SERVICE_URL: "http://cart-service:8082"
+      APPLICATIONINSIGHTS_CONNECTION_STRING: ""
+      JAVA_OPTS: "-Xms256m -Xmx512m"
+    ports:
+      - "8083:8083"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8083/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - shopflow-net
+
+  # ---------------------------------------------------------------------
+  # user-service (port 8084)
+  # ---------------------------------------------------------------------
+  user-service:
+    build:
+      context: ./user-service
+      dockerfile: Dockerfile
+    container_name: shopflow-user-service
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: usersdb
+      DB_USERNAME: shopflow
+      DB_PASSWORD: shopflow_local_dev
+      JWT_SECRET: "local-dev-only-change-me-please-32bytes-min-secret-key-value"
+      JWT_ACCESS_TOKEN_TTL_MINUTES: "60"
+      JWT_REFRESH_TOKEN_TTL_DAYS: "30"
+      APPLICATIONINSIGHTS_CONNECTION_STRING: ""
+      JAVA_OPTS: "-Xms256m -Xmx512m"
+    ports:
+      - "8084:8084"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8084/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - shopflow-net
+
+  # ---------------------------------------------------------------------
+  # frontend (port 4200 -> nginx :80)
+  # ---------------------------------------------------------------------
+  frontend:
+    build:
+      context: ../frontend/shopflow-web
+      dockerfile: Dockerfile
+    container_name: shopflow-web
+    restart: unless-stopped
+    depends_on:
+      - catalog-service
+      - cart-service
+      - order-service
+      - user-service
+    environment:
+      # Consumed by docker-entrypoint.sh (envsubst) to generate assets/env.js
+      # at container start, pointing the SPA at the locally running services.
+      API_BASE_URL: "http://localhost:8080"
+    ports:
+      - "4200:80"
+    networks:
+      - shopflow-net
+
+networks:
+  shopflow-net:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  redis-data:
+  azurite-data:

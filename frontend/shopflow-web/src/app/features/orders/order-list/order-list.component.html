@@ -1,0 +1,31 @@
+<section class="order-list">
+  <h1>Order History</h1>
+
+  @if (isLoading()) {
+    <app-loading-spinner message="Loading your orders..."></app-loading-spinner>
+  } @else if (!hasOrders()) {
+    <div class="empty-state">
+      <p>You haven't placed any orders yet.</p>
+      <a mat-flat-button color="primary" routerLink="/products">Start shopping</a>
+    </div>
+  } @else {
+    <div class="order-list__items">
+      @for (order of orders(); track order.id) {
+        <a [routerLink]="['/orders', order.id]" class="order-card">
+          <mat-card appearance="outlined">
+            <mat-card-content class="order-card__content">
+              <div>
+                <p class="order-card__id">Order #{{ order.id }}</p>
+                <p class="order-card__date">{{ order.createdAt | date: 'medium' }}</p>
+              </div>
+              <mat-chip-set>
+                <mat-chip>{{ order.status }}</mat-chip>
+              </mat-chip-set>
+              <p class="order-card__total">{{ order.totalPrice | number: '1.2-2' }}</p>
+            </mat-card-content>
+          </mat-card>
+        </a>
+      }
+    </div>
+  }
+</section>

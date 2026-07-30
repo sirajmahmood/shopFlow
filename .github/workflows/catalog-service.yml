@@ -1,0 +1,100 @@
+# =============================================================================
+# Trigger workflow for services/catalog-service (Spring Boot 4.1, Java 17,
+# port 8081). Thin wrapper around reusable-java-service.yml - all real logic
+# lives there so the four service workflows stay identical in shape and easy
+# to diff against each other.
+#
+# Branch -> environment mapping (build-once-deploy-many across envs):
+#   develop -> staging (environment protection: required reviewer)
+#   main    -> prod    (environment protection: required reviewer)
+#   pull_request -> build-test only, no image push, no deploy
+#   workflow_dispatch -> manual deploy to any environment, optionally
+#     promoting a previously built image via `image-tag` instead of rebuilding
+#
+# Path filter ensures this workflow (and therefore its Java build) only runs
+# when catalog-service actually changed, or when the shared reusable
+# workflow itself changed.
+# =============================================================================
+name: Catalog Service
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - "services/catalog-service/**"
+      - ".github/workflows/catalog-service.yml"
+      - ".github/workflows/reusable-java-service.yml"
+  pull_request:
+    paths:
+      - "services/catalog-service/**"
+      - ".github/workflows/catalog-service.yml"
+      - ".github/workflows/reusable-java-service.yml"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        default: dev
+        type: choice
+        options: [dev, staging, prod]
+      image-tag:
+        description: "Optional: existing git SHA to promote without rebuilding"
+        required: false
+        type: string
+
+# One deploy pipeline per service per ref at a time. PR builds cancel
+# superseded runs for fast feedback; deploy-triggering pushes never do
+# (a mid-flight deploy must finish, not be cancelled).
+concurrency:
+  group: catalog-service-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Resolves which environment (and whether to deploy at all) this run
+  # targets, based on the trigger. Kept as a separate job (rather than
+  # inline expressions) so the mapping is easy to read and to unit-reason
+  # about in one place.
+  determine-target:
+    name: Determine target environment
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.target.outputs.environment }}
+      run-deploy: ${{ steps.target.outputs.run-deploy }}
+    steps:
+      - id: target
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "environment=${{ inputs.environment }}" >> "$GITHUB_OUTPUT"
+            echo "run-deploy=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            echo "environment=dev" >> "$GITHUB_OUTPUT"
+            echo "run-deploy=false" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            echo "environment=prod" >> "$GITHUB_OUTPUT"
+            echo "run-deploy=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref }}" = "refs/heads/develop" ]; then
+            echo "environment=staging" >> "$GITHUB_OUTPUT"
+            echo "run-deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "environment=dev" >> "$GITHUB_OUTPUT"
+            echo "run-deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  ci-cd:
+    name: Build, Test, Deploy
+    needs: determine-target
+    uses: ./.github/workflows/reusable-java-service.yml
+    with:
+      service-name: catalog
+      service-path: services/catalog-service
+      port: 8081
+      environment: ${{ needs.determine-target.outputs.environment }}
+      run-deploy: ${{ needs.determine-target.outputs.run-deploy == 'true' }}
+      image-tag: ${{ github.event_name == 'workflow_dispatch' && inputs.image-tag || '' }}
+    # Secrets must be passed explicitly to called workflows (unlike vars,
+    # which are inherited automatically) - see AZURE_CLIENT_ID / TENANT_ID /
+    # SUBSCRIPTION_ID configured as Repository secrets (OIDC, no passwords).
+    secrets:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}

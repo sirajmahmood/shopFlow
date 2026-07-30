@@ -1,0 +1,156 @@
+# =============================================================================
+# Fast-feedback PR gate.
+#
+# The four service workflows (catalog/cart/order/user-service.yml) and
+# frontend.yml already run their own build-test job on `pull_request` via
+# their own path filters, but each is a separate workflow/check and a
+# reviewer has to open several tabs to see "is this PR healthy". This
+# workflow complements those by detecting which top-level areas a PR
+# touches (via dorny/paths-filter, one checkout instead of five) and running
+# a single, lightweight build-test-only pass for just those areas, so e.g. a
+# PR that only touches the frontend isn't left waiting on four independent
+# Java/Maven jobs to be marked "required" - only the jobs relevant to the
+# change actually run.
+#
+# This workflow never builds/pushes images or deploys anything.
+# =============================================================================
+name: PR Checks (Fast Feedback)
+
+on:
+  pull_request:
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: Detect changed areas
+    runs-on: ubuntu-latest
+    outputs:
+      catalog: ${{ steps.filter.outputs.catalog }}
+      cart: ${{ steps.filter.outputs.cart }}
+      order: ${{ steps.filter.outputs.order }}
+      user: ${{ steps.filter.outputs.user }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      terraform: ${{ steps.filter.outputs.terraform }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            catalog:
+              - 'services/catalog-service/**'
+            cart:
+              - 'services/cart-service/**'
+            order:
+              - 'services/order-service/**'
+            user:
+              - 'services/user-service/**'
+            frontend:
+              - 'frontend/shopflow-web/**'
+            terraform:
+              - 'infra/terraform/**'
+
+  catalog:
+    name: catalog-service build-test
+    needs: changes
+    if: needs.changes.outputs.catalog == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: services/catalog-service/pom.xml
+      - run: mvn -B verify
+        working-directory: services/catalog-service
+
+  cart:
+    name: cart-service build-test
+    needs: changes
+    if: needs.changes.outputs.cart == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: services/cart-service/pom.xml
+      - run: mvn -B verify
+        working-directory: services/cart-service
+
+  order:
+    name: order-service build-test
+    needs: changes
+    if: needs.changes.outputs.order == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: services/order-service/pom.xml
+      - run: mvn -B verify
+        working-directory: services/order-service
+
+  user:
+    name: user-service build-test
+    needs: changes
+    if: needs.changes.outputs.user == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: services/user-service/pom.xml
+      - run: mvn -B verify
+        working-directory: services/user-service
+
+  frontend:
+    name: frontend build-test
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend/shopflow-web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/shopflow-web/package-lock.json
+      - run: npm ci
+      - run: npm run lint --if-present
+      - run: npm run test -- --watch=false --browsers=ChromeHeadless
+      - run: npm run build
+
+  terraform:
+    name: terraform fmt check
+    needs: changes
+    if: needs.changes.outputs.terraform == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.5"
+      # Just a fast fmt check here - full init/validate/plan (which need
+      # Azure OIDC login and a backend) happens in terraform.yml so this
+      # workflow stays credential-free and fast for every PR.
+      - run: terraform fmt -check -recursive -diff

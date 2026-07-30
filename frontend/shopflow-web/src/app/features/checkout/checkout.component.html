@@ -1,0 +1,99 @@
+<section class="checkout-page">
+  <h1>Checkout</h1>
+
+  @if (cart(); as c) {
+    @if (c.items.length === 0) {
+      <div class="empty-state">
+        <p>Your cart is empty. Add some products before checking out.</p>
+        <a mat-flat-button color="primary" routerLink="/products">Browse products</a>
+      </div>
+    } @else {
+      <div class="checkout-page__layout">
+        <mat-card appearance="outlined" class="checkout-page__form-card">
+          <mat-card-header>
+            <mat-card-title>Shipping Address</mat-card-title>
+          </mat-card-header>
+          <mat-card-content>
+            <form [formGroup]="form" (ngSubmit)="placeOrder()" novalidate>
+              <mat-form-field appearance="outline" class="form-field-full-width">
+                <mat-label>Address line 1</mat-label>
+                <input matInput formControlName="line1" required />
+                @if (form.controls.line1.invalid && form.controls.line1.touched) {
+                  <mat-error>Address is required.</mat-error>
+                }
+              </mat-form-field>
+
+              <mat-form-field appearance="outline" class="form-field-full-width">
+                <mat-label>Address line 2 (optional)</mat-label>
+                <input matInput formControlName="line2" />
+              </mat-form-field>
+
+              <mat-form-field appearance="outline" class="form-field-full-width">
+                <mat-label>City</mat-label>
+                <input matInput formControlName="city" required />
+                @if (form.controls.city.invalid && form.controls.city.touched) {
+                  <mat-error>City is required.</mat-error>
+                }
+              </mat-form-field>
+
+              <mat-form-field appearance="outline" class="form-field-full-width">
+                <mat-label>State / Province</mat-label>
+                <input matInput formControlName="state" required />
+                @if (form.controls.state.invalid && form.controls.state.touched) {
+                  <mat-error>State is required.</mat-error>
+                }
+              </mat-form-field>
+
+              <mat-form-field appearance="outline" class="form-field-full-width">
+                <mat-label>Postal code</mat-label>
+                <input matInput formControlName="postalCode" required />
+                @if (form.controls.postalCode.invalid && form.controls.postalCode.touched) {
+                  <mat-error>Postal code is required.</mat-error>
+                }
+              </mat-form-field>
+
+              <mat-form-field appearance="outline" class="form-field-full-width">
+                <mat-label>Country</mat-label>
+                <input matInput formControlName="country" required />
+                @if (form.controls.country.invalid && form.controls.country.touched) {
+                  <mat-error>Country is required.</mat-error>
+                }
+              </mat-form-field>
+
+              <button
+                mat-flat-button
+                color="primary"
+                type="submit"
+                class="form-field-full-width"
+                [disabled]="isSubmitting()"
+              >
+                @if (isSubmitting()) {
+                  <mat-spinner diameter="20"></mat-spinner>
+                } @else {
+                  Place Order
+                }
+              </button>
+            </form>
+          </mat-card-content>
+        </mat-card>
+
+        <mat-card appearance="outlined" class="checkout-page__summary-card">
+          <mat-card-header>
+            <mat-card-title>Order Summary</mat-card-title>
+          </mat-card-header>
+          <mat-card-content>
+            <ul class="checkout-page__summary-list">
+              @for (item of c.items; track item.productId) {
+                <li>
+                  <span>{{ item.productName }} &times; {{ item.quantity }}</span>
+                  <span>{{ item.lineTotal | number: '1.2-2' }}</span>
+                </li>
+              }
+            </ul>
+            <p class="checkout-page__total">Total: {{ c.totalPrice | number: '1.2-2' }}</p>
+          </mat-card-content>
+        </mat-card>
+      </div>
+    }
+  }
+</section>
